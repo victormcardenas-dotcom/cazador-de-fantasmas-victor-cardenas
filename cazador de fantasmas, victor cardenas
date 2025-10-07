@@ -1,0 +1,384 @@
+#include <Arduino.h>
+#include <LiquidCrystal.h>
+
+// --- DEFINICIONES DE NOTAS MUSICALES
+#define NOTE_B0  31
+#define NOTE_C1  33
+#define NOTE_CS1 35
+#define NOTE_D1  37
+#define NOTE_DS1 39
+#define NOTE_E1  41
+#define NOTE_F1  44
+#define NOTE_FS1 46
+#define NOTE_G1  49
+#define NOTE_GS1 52
+#define NOTE_A1  55
+#define NOTE_AS1 58
+#define NOTE_B1  62
+#define NOTE_C2  65
+#define NOTE_CS2 69
+#define NOTE_D2  73
+#define NOTE_DS2 78
+#define NOTE_E2  82
+#define NOTE_F2  87
+#define NOTE_FS2 93
+#define NOTE_G2  98
+#define NOTE_GS2 104
+#define NOTE_A2  110
+#define NOTE_AS2 117
+#define NOTE_B2  123
+#define NOTE_C3  131
+#define NOTE_CS3 139
+#define NOTE_D3  147
+#define NOTE_DS3 156
+#define NOTE_E3  165
+#define NOTE_F3  175
+#define NOTE_FS3 185
+#define NOTE_G3  196
+#define NOTE_GS3 208
+#define NOTE_A3  220
+#define NOTE_AS3 233
+#define NOTE_B3  247
+#define NOTE_C4  262
+#define NOTE_CS4 277
+#define NOTE_D4  294
+#define NOTE_DS4 311
+#define NOTE_E4  330
+#define NOTE_F4  349
+#define NOTE_FS4 370
+#define NOTE_G4  392
+#define NOTE_GS4 415
+#define NOTE_A4  440
+#define NOTE_AS4 466
+#define NOTE_B4  494
+#define NOTE_C5  523
+#define NOTE_CS5 554
+#define NOTE_D5  587
+#define NOTE_DS5 622
+#define NOTE_E5  659
+#define NOTE_F5  698
+#define NOTE_FS5 740
+#define NOTE_G5  784
+#define NOTE_GS5 831
+#define NOTE_A5  880
+#define NOTE_AS5 932
+#define NOTE_B5  988
+#define NOTE_C6  1047
+#define NOTE_CS6 1109
+#define NOTE_D6  1175
+#define NOTE_DS6 1245
+#define NOTE_E6  1319
+#define NOTE_F6  1397
+#define NOTE_FS6 1480
+#define NOTE_G6  1568
+#define NOTE_GS6 1661
+#define NOTE_A6  1760
+#define NOTE_AS6 1865
+#define NOTE_B6  1976
+#define NOTE_C7  2093
+#define NOTE_CS7 2217
+#define NOTE_D7  2349
+#define NOTE_DS7 2489
+#define NOTE_E7  2637
+#define NOTE_F7  2794
+#define NOTE_FS7 2960
+#define NOTE_G7  3136
+#define NOTE_GS7 3322
+#define NOTE_A7  3520
+#define NOTE_AS7 3729
+#define NOTE_B7  3951
+#define NOTE_C8  4186
+#define NOTE_CS8 4435
+#define NOTE_D8  4699
+#define NOTE_DS8 4978
+
+
+// --- DEFINICIÓN DE PINES ---
+// Pines de la LCD: RS=7, E=6, D4=5, D5=4, D6=3, D7=2
+const int rs = 7, en = 6, d4 = 5, d5 = 4, d6 = 3, d7 = 2;
+LiquidCrystal lcd(rs, en, d4, d5, d6, d7);
+
+// Pines del Hardware
+const int BUZZER_PIN = 8;
+const int SHOOT_BTN_PIN = 10;
+const int DOWN_BTN_PIN = 11;
+const int UP_BTN_PIN = 12;
+
+// --- DISEÑO DE PERSONAJES PERSONALIZADOS ---
+#define PLAYER_CHAR 0
+#define GHOST_CHAR 1
+#define DESTROYED_CHAR 2
+#define BULLET_CHAR 3
+
+byte playerSprite[8] = {B11100, B11100, B01000, B11111, B11110, B11100, B11100, B10100};
+byte ghostSprite[8] = {B00000, B01110, B11111, B10101, B11111, B10001, B11111, B10101};
+byte destroyedSprite[8] = {B00100, B10101, B01110, B00100, B01110, B10101, B00100, B00000};
+byte bulletSprite[8] = {B00000, B00000, B00111, B00111, B00111, B00000, B00000, B00000};
+
+// --- CONFIGURACIÓN DEL JUEGO ---
+const int MAX_GHOSTS = 5;
+const int PLAYER_COL = 0;
+long GHOST_MOVE_INTERVAL = 750;
+long GHOST_SPAWN_INTERVAL = 2000;
+const long DESTROYED_DURATION = 150;
+const long DEBOUNCE_DELAY = 50;
+const long BULLET_MOVE_INTERVAL = 60; // Intervalo de movimiento para la bala
+
+// --- VARIABLES DE ESTADO DEL JUEGO ---
+int playerRow = 0;
+bool bulletActive = false;
+int bulletCol, bulletRow;
+unsigned long lastBulletMoveTime = 0;
+
+struct Ghost { bool active; int col; int row; bool dying; unsigned long dyingStartTime; };
+Ghost ghosts[MAX_GHOSTS];
+
+unsigned long lastGhostMoveTime = 0;
+unsigned long lastGhostSpawnTime = 0;
+unsigned long startTime = 0;
+unsigned long score = 0;
+unsigned long lastDrawTime = 0;
+const unsigned long DRAW_INTERVAL = 100;
+
+bool gameOver = true;
+unsigned long lastUpPress = 0;
+unsigned long lastDownPress = 0;
+bool canShoot = true;
+
+// Variable para controlar el aumento de dificultad
+int lastDifficultyIncreaseScore = 0;
+
+// --- MÚSICA DE FONDO ---
+int melody[] = {
+  NOTE_C4, NOTE_G3, NOTE_G3, NOTE_A3, NOTE_G3, 0, NOTE_B3, NOTE_C4
+};
+int noteDurations[] = { 4, 8, 8, 4, 4, 4, 4, 4 };
+int currentNote = 0;
+unsigned long lastNotePlayedTime = 0;
+
+// --- PROTOTIPOS DE FUNCIONES ---
+void setupGame();
+void handleInput();
+void updateGame();
+void drawGame();
+void displayGameOver();
+void playSound(int freq, int duration);
+void playBackgroundMusic();
+
+// --- FUNCIÓN DE INICIALIZACIÓN ---
+void setup() {
+    pinMode(UP_BTN_PIN, INPUT);
+    pinMode(DOWN_BTN_PIN, INPUT);
+    pinMode(SHOOT_BTN_PIN, INPUT);
+    pinMode(BUZZER_PIN, OUTPUT);
+
+    lcd.begin(16, 2);
+
+    lcd.createChar(PLAYER_CHAR, playerSprite);
+    lcd.createChar(GHOST_CHAR, ghostSprite);
+    lcd.createChar(DESTROYED_CHAR, destroyedSprite);
+    lcd.createChar(BULLET_CHAR, bulletSprite);
+
+    randomSeed(analogRead(0));
+}
+
+// --- BUCLE PRINCIPAL ---
+void loop() {
+    if (gameOver) {
+        displayGameOver();
+        if (digitalRead(SHOOT_BTN_PIN) == HIGH) {
+            delay(200);
+            setupGame();
+        }
+    } else {
+        handleInput();
+        updateGame();
+        playBackgroundMusic(); // Reproducir música de fondo
+
+        if (millis() - lastDrawTime > DRAW_INTERVAL) {
+            lastDrawTime = millis();
+            drawGame();
+        }
+    }
+}
+
+// --- FUNCIONES DEL JUEGO ---
+void setupGame() {
+    playerRow = 0;
+    bulletActive = false;
+    for (int i = 0; i < MAX_GHOSTS; i++) {
+        ghosts[i].active = false;
+        ghosts[i].dying = false;
+    }
+    
+    startTime = millis();
+    lastGhostMoveTime = startTime;
+    lastGhostSpawnTime = startTime;
+    currentNote = 0; // Reiniciar la melodía
+    lastNotePlayedTime = 0;
+    noTone(BUZZER_PIN); // Asegurarse que no haya sonidos residuales
+
+    GHOST_MOVE_INTERVAL = 750;
+    GHOST_SPAWN_INTERVAL = 2000;
+    lastDifficultyIncreaseScore = 0; // Reiniciar el control de dificultad
+
+    gameOver = false;
+    lcd.clear();
+    playSound(440, 100);
+    delay(50);
+    playSound(880, 100);
+}
+
+void handleInput() {
+    unsigned long currentTime = millis();
+    if (digitalRead(UP_BTN_PIN) == HIGH && (currentTime - lastUpPress > DEBOUNCE_DELAY)) {
+        playerRow = 0; lastUpPress = currentTime;
+    }
+    if (digitalRead(DOWN_BTN_PIN) == HIGH && (currentTime - lastDownPress > DEBOUNCE_DELAY)) {
+        playerRow = 1; lastDownPress = currentTime;
+    }
+    if (digitalRead(SHOOT_BTN_PIN) == HIGH) {
+        if (canShoot && !bulletActive) {
+            bulletActive = true;
+            bulletRow = playerRow;
+            bulletCol = PLAYER_COL + 1;
+            lastBulletMoveTime = currentTime; // Iniciar temporizador de la bala
+            playSound(2000, 50);
+            canShoot = false;
+        }
+    } else {
+        canShoot = true;
+    }
+}
+
+void updateGame() {
+    unsigned long currentTime = millis();
+    score = (currentTime - startTime) / 1000;
+
+    // --- Lógica de dificultad mejorada ---
+    // Aumenta la dificultad cada 10 segundos
+    if (score > 0 && score % 10 == 0 && score != lastDifficultyIncreaseScore) {
+        lastDifficultyIncreaseScore = score; // Marca que ya se aumentó en este segundo
+
+        // Acelera el movimiento de los fantasmas de forma más agresiva
+        if (GHOST_MOVE_INTERVAL > 250) { // Límite para que sea jugable
+            GHOST_MOVE_INTERVAL -= 25;
+        }
+
+        // Aumenta la frecuencia de aparición de forma más agresiva
+        if (GHOST_SPAWN_INTERVAL > 800) { // Límite para que no sea abrumador
+            GHOST_SPAWN_INTERVAL -= 50;
+        }
+    }
+    
+    // Mover proyectil con su propio temporizador
+    if (bulletActive && (currentTime - lastBulletMoveTime > BULLET_MOVE_INTERVAL)) {
+        bulletCol++;
+        lastBulletMoveTime = currentTime;
+        if (bulletCol > 15) {
+            bulletActive = false;
+        }
+    }
+
+    if (currentTime - lastGhostSpawnTime > GHOST_SPAWN_INTERVAL) {
+        lastGhostSpawnTime = currentTime;
+        for (int i = 0; i < MAX_GHOSTS; i++) {
+            if (!ghosts[i].active) {
+                ghosts[i].active = true;
+                ghosts[i].col = 15;
+                ghosts[i].row = random(0, 2);
+                ghosts[i].dying = false;
+                break;
+            }
+        }
+    }
+
+    if (currentTime - lastGhostMoveTime > GHOST_MOVE_INTERVAL) {
+        lastGhostMoveTime = currentTime;
+        for (int i = 0; i < MAX_GHOSTS; i++) {
+            if (ghosts[i].active && !ghosts[i].dying) {
+                ghosts[i].col--;
+                if (ghosts[i].col <= PLAYER_COL) {
+                    gameOver = true;
+                    noTone(BUZZER_PIN); // Detener música
+                    playSound(200, 500);
+                    delay(50);
+                    playSound(150, 800);
+                    return;
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < MAX_GHOSTS; i++) {
+        if (ghosts[i].active && !ghosts[i].dying && bulletActive && ghosts[i].col == bulletCol && ghosts[i].row == bulletRow) {
+            bulletActive = false;
+            ghosts[i].dying = true;
+            ghosts[i].dyingStartTime = currentTime;
+            playSound(1200, 75);
+            delay(50);
+            playSound(1000, 75);
+        }
+    }
+
+    for (int i = 0; i < MAX_GHOSTS; i++) {
+        if (ghosts[i].active && ghosts[i].dying) {
+            if (currentTime - ghosts[i].dyingStartTime > DESTROYED_DURATION) {
+                ghosts[i].active = false;
+                ghosts[i].dying = false;
+            }
+        }
+    }
+}
+
+void drawGame() {
+    lcd.setCursor(0, 0); lcd.print("                ");
+    lcd.setCursor(0, 1); lcd.print("                ");
+
+    lcd.setCursor(PLAYER_COL, playerRow); lcd.write(byte(PLAYER_CHAR));
+
+    if (bulletActive) {
+        lcd.setCursor(bulletCol, bulletRow); lcd.write(byte(BULLET_CHAR));
+    }
+
+    for (int i = 0; i < MAX_GHOSTS; i++) {
+        if (ghosts[i].active) {
+            lcd.setCursor(ghosts[i].col, ghosts[i].row);
+            lcd.write(byte(ghosts[i].dying ? DESTROYED_CHAR : GHOST_CHAR));
+        }
+    }
+    
+    lcd.setCursor(11, 0); lcd.print("T:");
+    if (score < 10) lcd.print("00");
+    else if (score < 100) lcd.print("0");
+    lcd.print(score);
+}
+
+void displayGameOver() {
+    lcd.setCursor(2, 0); lcd.print("GAME OVER!");
+    lcd.setCursor(0, 1); lcd.print("T:"); lcd.print(score); lcd.print(" Reiniciar->");
+}
+
+void playSound(int freq, int duration) {
+    tone(BUZZER_PIN, freq, duration);
+}
+
+void playBackgroundMusic() {
+    // Duración de la nota, 1000ms / 4 = 250ms por negra
+    int noteDuration = 1000 / noteDurations[currentNote];
+    // Revisa si ya pasó el tiempo para la siguiente nota
+    if (millis() - lastNotePlayedTime > noteDuration) {
+        lastNotePlayedTime = millis(); // Guarda el tiempo de la nota actual
+        
+        // Reproduce la nota actual de la melodía
+        if (melody[currentNote] > 0) { // Solo reproduce si la nota no es un silencio (0)
+            tone(BUZZER_PIN, melody[currentNote], noteDuration);
+        }
+
+        // Avanza a la siguiente nota
+        currentNote++;
+        if (currentNote >= sizeof(melody) / sizeof(int)) {
+            currentNote = 0; // Vuelve al inicio de la melodía
+        }
+    }
+}
